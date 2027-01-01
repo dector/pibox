@@ -21,6 +21,7 @@ Always call `Close`, even after cancellation. Don't close `pi.harness()` from JS
 | --- | --- | --- |
 | A queued Go call is canceled before dispatch | No guest call runs. | Keep using the box. |
 | Go `Submission.Wait(ctx)` times out | Only this observer detaches. Work continues. | Call `Wait` again on the same receipt with a fresh context. |
+| Go `Agent.Watch(ctx)` is canceled | Only this subscription detaches. Work continues. | Attach again for a fresh snapshot, not missed events. |
 | An active `Run`, `RunFile`, `Agent`, `Ask` or `Submit` is canceled | The runtime stops, even if the script was waiting for a submission. A committed input may still exist. | Close the box. Reopen SQLite and retry with the original agent and request ID if admission was uncertain. |
 | The `Open` context ends | The runtime stops and tool contexts are canceled. | Close the box and discard its handles. |
 
@@ -31,7 +32,9 @@ have stopped. Handlers must honor cancellation.
 ## Throughput and state
 
 - Public operations serialize through completion, including `Wait`. A slow
-  answer can delay unrelated calls. Use separate boxes for independent sessions.
+  answer can delay unrelated calls. [Watch](../README.md#watch-a-live-agent)
+  serializes attachment only; updates continue during other calls. Use separate
+  boxes for independent sessions.
 - Go handlers can run concurrently. Protect shared state and never synchronously
   re-enter the same box from a handler. Script callbacks use the current request
   context; model tools use the box lifetime and may outlive `Submit`.

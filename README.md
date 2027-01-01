@@ -114,6 +114,44 @@ agent. `Wait` observes that submission, not the next idle event. Canceling a
 wait detaches that observer without stopping the agent. Use `agent.Ask(ctx,
 text)` instead for a one-shot text reply.
 
+## Watch a live agent
+
+Attach **before** starting work. `Watch` queues like other calls, but once it
+returns, updates can arrive during `Run`, `Ask` or `Wait`. The same watch follows
+successive submissions from both Go and JS.
+
+```go
+func follow(ctx context.Context, agent *pibox.Agent, render func(pibox.AgentState)) error {
+    watchCtx, stop := context.WithCancel(ctx)
+    defer stop()
+    watch, err := agent.Watch(watchCtx)
+    if err != nil { return err }
+    render(watch.Initial)
+    if _, err := agent.Submit(ctx, pibox.Input{Content: "Where next?"}); err != nil {
+        return err
+    }
+    for state := range watch.Updates {
+        render(state) // replace the previous snapshot
+    }
+    return watch.Err()
+}
+```
+
+- `Partial` is cumulative text for the current generation. **Replace, don't
+  append.** Pi Durable batches progress (100 ms by default). Fast replies may
+  have no visible partial. `AssistantID` and `AssistantText` describe the latest
+  assistant entry in the watched window, which can include a tool request.
+- `Busy` indicates an active run. `Tools` shows the current round's calls,
+  statuses and any live output. `Failure` reports a run failure, distinct from
+  `watch.Err()` reporting a broken subscription.
+- Slow readers can miss intermediate states, including short tool calls. This
+  is a live view, not a provider delta stream or an event log. Use `Wait` for
+  the exact outcome of a submission.
+- The channel stays open across idle periods. Cancel the watch context to
+  detach, or close the box. Neither normal stop is a watch error.
+- In JS use `await agent.conversation.watch(pi.context)` directly. Read
+  `watch.value`, call `watch.start(listener)` and `await watch.stop()` when done.
+
 ## Go callbacks
 
 - `pibox.WithFunction("lookup", fn)` exposes `await pi.host.lookup(input)` to
@@ -136,8 +174,8 @@ inside the handler, not just in the prompt.
   resources, even after cancellation. Close waits up to five seconds for guest
   shutdown before interrupting the loop.
 - Public calls serialize on one loop. Canceling a queued call leaves it usable.
-  Canceling an active call other than `Wait` stops the entire runtime. Close and
-  reopen it. Cancellation does not roll back an already committed admission.
+  Canceling an active call other than `Wait` or `Watch` stops the entire
+  runtime. Close and reopen it. Cancellation does not roll back an already committed admission.
 - The engine retains imported module records. Bound the number of scripts per
   box for long-running services. Use separate boxes for independent sessions.
 
