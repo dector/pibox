@@ -109,10 +109,14 @@ func Open(ctx context.Context, options ...Option) (*Box, error) {
 			return map[string]any{"hostTool": host.Bind(loop, func() context.Context { return toolCtx }, cfg.handlers), "hostCall": host.Bind(loop, func() context.Context { return current }, cfg.functions)}
 		}}
 	if p := cfg.provider; p != nil && p.Kind == "openai" {
+		path := "/chat/completions"
+		if p.API == "responses" {
+			path = "/responses"
+		}
 		opts.Web.Client = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		opts.Web.Allow = func(r *http.Request) error {
-			if r.Method != http.MethodPost || r.URL.String() != p.BaseURL+"/chat/completions" || r.Host != r.URL.Host {
-				return errors.New("only the configured chat completions endpoint is available")
+			if r.Method != http.MethodPost || r.URL.String() != p.BaseURL+path || r.Host != r.URL.Host {
+				return errors.New("only the configured model endpoint is available")
 			}
 			r.Header.Del("Authorization")
 			if p.APIKey != "" {

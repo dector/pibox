@@ -126,3 +126,7 @@ Registering a function does not expose it to the model. For a complete tool
 schema, handler and simulated streaming exchange, see `TestToolRoundTrip` in
 [provider_test.go](../provider_test.go). Check the [lifetime and trust rules](limits.md)
 before giving handlers access to external systems.
+
+### Stateless Responses gateways
+
+Set `provider.OpenAICompatible.API` to `"responses"` for streaming `POST /responses` rather than the default `"chat"` (`POST /chat/completions`). Supply the same API prefix. Only the chosen endpoint is allowed. Responses sends full history, explicit instructions and `store: false`; it omits prompt cache keys and the output token limit for compatibility with raw Codex gateways. No automatic protocol fallback occurs.

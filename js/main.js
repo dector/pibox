@@ -3,6 +3,7 @@ import * as durable from "@earendil-works/pi-durable";
 import * as ai from "@earendil-works/pi-ai/models";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { database } from "./sqlite.js";
 
@@ -28,16 +29,33 @@ function installProvider(models, config) {
   }
   if (config.kind !== "openai") throw new Error(`Unknown provider: ${config.kind}`);
   const { baseURL: baseUrl, model, contextWindow, maxTokens } = config;
-  const api = "openai-completions";
+  const responses = config.api === "responses";
+  const api = responses ? "openai-responses" : "openai-completions";
+  const adapter = responses ? openAIResponsesApi() : openAICompletionsApi();
+  if (responses) {
+    // Stateless Responses gateways require an explicit instructions string.
+    // Preserve the actual agent instructions in the SDK's input history.
+    for (const method of ["stream", "streamSimple"]) {
+      const stream = adapter[method];
+      adapter[method] = (model, context, options) => stream(model, context, {
+        ...options,
+        onPayload: async (payload, model) => {
+          const params = await options?.onPayload?.(payload, model) ?? payload;
+          return { ...params, instructions: params.instructions ?? "", store: false };
+        },
+      });
+    }
+  }
   models.setProvider(ai.createProvider({
     id: "openai", name: "OpenAI", baseUrl,
     auth: { apiKey: { name: "openai", resolve: async () => ({ auth: { apiKey: "pibox-host" } }) } },
     models: [{
       id: model, name: model, provider: "openai", api, baseUrl,
+      ...(responses ? { compat: { supportsMaxOutputTokens: false, promptCacheKeyMode: "disabled" } } : {}),
       reasoning: false, input: ["text"], contextWindow, maxTokens,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     }],
-    api: { [api]: openAICompletionsApi() },
+    api: { [api]: adapter },
   }));
   return { provider: "openai", modelId: model };
 }
