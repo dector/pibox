@@ -1,0 +1,131 @@
+# Using pibox
+
+pibox is a Go library for running **trusted** JS and TypeScript with Pi Durable.
+Use Go to manage the lifetime, storage, credentials and callbacks. Write the
+conversation logic in Go, in a script, or split it across both. An agent name
+identifies the same conversation on either side.
+
+[Operational limits](limits.md) · [Proposed roadmap](roadmap.md) · [API overview](../README.md)
+
+## Run the offline example
+
+From the repository root with Go 1.27.1 or later:
+
+```sh
+go run ./examples/basic
+# Answer: Paris.
+```
+
+[main.go](../examples/basic/main.go) opens a box with a canned model reply and
+registers a Go formatter. [ask.ts](../examples/basic/ask.ts) submits the
+question, waits for the result, reads the assistant entry and calls the formatter.
+No API key or JS toolchain is needed. The compiled Go binary contains the Pi
+runtime; `RunFile` still needs the entry script on disk.
+
+## What runs where
+
+| Component | Responsibility |
+| --- | --- |
+| [Go `Box`](../box.go) | Owns one runtime and session. Connects storage, provider HTTP and Go handlers. |
+| [moejs engine](../internal/engine/engine.go) | Loads the embedded bundle once. Serializes public calls on one event loop and evaluates a fresh entry module per run. |
+| [JS guest](../js/main.js) | Opens the Pi Durable harness. Looks up or creates a named conversation in one transaction. Routes Go and script calls to that harness. |
+| [SQLite bridge](../internal/storage/store.go) | Keeps one connection pinned so a Durable transaction can span multiple SQL calls. Without SQLite, the session lives in memory. |
+
+Use `box.Run(ctx, source, pibox.WithInput(value))` for inline JS or `RunFile`
+for `.js` and `.ts` files. Export a default function taking `(pi, input)`.
+The box awaits its result. Inputs and outputs cross the boundary as JSON;
+Go receives `any`, with numbers decoded as `float64`. Return data, not live
+agent handles. Scripts that don't open agents can omit `WithProvider`.
+
+## Share a conversation and retry a request
+
+Use `Ask` for a text reply. Use Go's `Submit` → `Wait` when you need a stable
+request ID, a receipt, or a deadline that only stops waiting. **Submission
+means the input was accepted, not that the model answered.**
+
+Save this as `main.go` in a temporary directory outside the checkout. From the
+repository root, run `go run /path/to/main.go /path/to/agents.db` twice with
+the same new database path.
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "os"
+
+    "github.com/dector/pibox"
+    "github.com/dector/pibox/provider"
+)
+
+func main() {
+    ctx := context.Background()
+    box, err := pibox.Open(ctx,
+        pibox.WithSQLite(os.Args[1]),
+        pibox.WithProvider(provider.Fake("Paris.")),
+    )
+    if err != nil { panic(err) }
+    defer box.Close()
+
+    guide, err := box.Agent(ctx, "guide", pibox.AgentConfig{})
+    if err != nil { panic(err) }
+    input := pibox.Input{Content: "Capital of France?", RequestID: "trip-12"}
+    sub, err := guide.Submit(ctx, input)
+    if err != nil { panic(err) }
+    result, err := sub.Wait(ctx)
+    if err != nil { panic(err) }
+    if result.Status != "done" { panic(result.Reason) }
+
+    text, err := box.Run(ctx, `
+        export default async function (pi, input) {
+            const guide = await pi.agent({ id: "guide" })
+            return guide.ask(input.Content, { requestId: input.RequestID })
+        }
+    `, pibox.WithInput(input))
+    if err != nil { panic(err) }
+    fmt.Println(sub.ID(), result.Answer, text)
+}
+```
+
+Both runs should print the same submission ID, assistant entry ID and `Paris.`.
+`result.Answer` is an **entry ID**, not text. The JS call deliberately retries
+that input to read the text without consuming another model response. For raw
+content blocks, look up `AssistantEntry` as in [ask.ts](../examples/basic/ask.ts).
+
+- Give each new input a new request ID. Keep the name, content and nonempty
+  request ID together if you may need to retry after losing the receipt.
+- Reopening `guide` does not change its instructions, model or tool selection.
+  Set them on first creation. Use a new name for a differently configured agent.
+- If `Wait` returns no Go error, still check `Status`. `unanswered` is a
+  terminal result. Inspect `Reason` and `Detail`; retrying admission with the
+  same ID is not a request for a fresh answer.
+
+## Connect a model and Go handlers
+
+Replace `provider.Fake("Paris.")` with the following configuration, adjusting
+`BaseURL`, `Model` and token limits for the server:
+
+```go
+provider.OpenAICompatible{
+    BaseURL: "http://localhost:11434/v1",
+    Model:   "your-model",
+    APIKey:  os.Getenv("MODEL_API_KEY"),
+}
+```
+
+Supply the API prefix, not the full `/chat/completions` path. Go adds the
+optional bearer token to the outgoing request. Use HTTPS for remote endpoints.
+
+Choose the callback by **who decides to invoke it**. Both accept a Go function
+of type `func(context.Context, I) (O, error)` with JSON-compatible values.
+
+| Caller | Register at `Open` | Invoke or enable |
+| --- | --- | --- |
+| Trusted script | `pibox.WithFunction("format", fn)` | `await pi.host.format(value)` before returning from the script. |
+| Model | `pibox.WithTool(spec, fn)` with an object JSON Schema in `spec.Parameters` | Select `spec.Name` in `AgentConfig.Tools` or JS `tools` when creating the agent. |
+
+Registering a function does not expose it to the model. For a complete tool
+schema, handler and simulated streaming exchange, see `TestToolRoundTrip` in
+[provider_test.go](../provider_test.go). Check the [lifetime and trust rules](limits.md)
+before giving handlers access to external systems.

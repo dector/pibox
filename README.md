@@ -10,6 +10,8 @@ boundary. Scripts share a realm with Pi Durable and can use privileged bindings,
 including raw SQL when SQLite is enabled, model requests and registered Go
 handlers. Do not execute untrusted or model-generated code in this version.
 
+[Integration guide](docs/README.md) · [Operational limits](docs/limits.md) · [Proposed roadmap](docs/roadmap.md)
+
 ## Try it offline
 
 From the repository root with Go 1.27.1 or later:
