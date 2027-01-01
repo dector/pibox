@@ -185,6 +185,32 @@ func follow(ctx context.Context, agent *pibox.Agent, render func(pibox.AgentStat
 - In JS use `await agent.conversation.watch(pi.context)` directly. Read
   `watch.value`, call `watch.start(listener)` and `await watch.stop()` when done.
 
+## Opt-in tools
+
+Import `github.com/dector/pibox/tools`. Register tools with the box, then
+select names when **creating** an agent. Nothing is enabled by default.
+
+```go
+box, err := pibox.Open(ctx, pibox.WithProvider(model),
+    tools.ReadOnlyFS("./workspace"), tools.Time(),
+)
+if err != nil { return err }
+defer box.Close()
+
+reader, err := box.Agent(ctx, "reader", pibox.AgentConfig{
+    Tools: []string{"ls", "find", "grep", "read", "time"},
+})
+if err != nil { return err }
+answer, err := reader.Ask(ctx, "Which files mention cancellation?")
+if err != nil { return err }
+fmt.Println(answer)
+```
+
+Use `tools.FS` instead of `tools.ReadOnlyFS` to add `write` and `edit`.
+Neither includes `bash`, which grants **arbitrary host execution**.
+See [provided tools](docs/tools.md) for individual registrations, limits,
+JS selection and security considerations.
+
 ## Go callbacks
 
 - `pibox.WithFunction("lookup", fn)` exposes `await pi.host.lookup(input)` to

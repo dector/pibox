@@ -32,6 +32,18 @@ type config struct {
 // Option configures Open.
 type Option func(*config) error
 
+// Options combines several options into one, applying them in order.
+func Options(opts ...Option) Option {
+	return func(c *config) error {
+		for _, opt := range opts {
+			if err := opt(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
 // WithMemoryStorage selects the default transient session.
 func WithMemoryStorage() Option { return func(c *config) error { c.path = nil; return nil } }
 
@@ -81,10 +93,8 @@ func Open(ctx context.Context, options ...Option) (*Box, error) {
 		return nil, err
 	}
 	cfg := config{functions: make(map[string]host.Function), handlers: make(map[string]host.Function)}
-	for _, o := range options {
-		if err := o(&cfg); err != nil {
-			return nil, err
-		}
+	if err := Options(options...)(&cfg); err != nil {
+		return nil, err
 	}
 	src, err := guest.Source()
 	if err != nil {

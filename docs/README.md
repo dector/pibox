@@ -5,7 +5,7 @@ Use Go to manage the lifetime, storage, credentials and callbacks. Write the
 conversation logic in Go, in a script, or split it across both. An agent name
 identifies the same conversation on either side.
 
-[Streaming](streaming.md) · [Operational limits](limits.md) · [Proposed roadmap](roadmap.md) · [API overview](../README.md)
+[Provided tools](tools.md) · [Streaming](streaming.md) · [Operational limits](limits.md) · [Proposed roadmap](roadmap.md) · [API overview](../README.md)
 
 ## Run the offline example
 
