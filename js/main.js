@@ -1,0 +1,138 @@
+import * as chord from "@earendil-works/chord/context";
+import * as durable from "@earendil-works/pi-durable";
+import * as ai from "@earendil-works/pi-ai/models";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { database } from "./sqlite.js";
+
+// The importer exposes these same instances to user modules, not a second bundle.
+globalThis.__durable = durable;
+globalThis.__chord = chord;
+globalThis.__models = ai;
+const context = chord.BACKGROUND_CONTEXT;
+
+const AgentConversation = durable.defineDocFamily({
+  kind: "pibox.agent", scope: "session", family: true, version: 1,
+  initial: () => ({ conversationId: null }),
+  checkpointWhen: () => true,
+});
+
+function installProvider(models, config) {
+  if (!config) return null;
+  if (config.kind === "fake") {
+    const fake = fauxProvider({ provider: "fake", models: [{ id: "fake" }] });
+    fake.setResponses((config.responses ?? []).map(text => fauxAssistantMessage(text)));
+    models.setProvider(fake.provider);
+    return { provider: "fake", modelId: "fake" };
+  }
+  if (config.kind !== "openai") throw new Error(`Unknown provider: ${config.kind}`);
+  const { baseURL: baseUrl, model, apiKey, contextWindow, maxTokens } = config;
+  const api = "openai-completions";
+  models.setProvider(ai.createProvider({
+    id: "openai", name: "OpenAI", baseUrl,
+    auth: { apiKey: { name: "openai", resolve: async () => ({ auth: { apiKey } }) } },
+    models: [{
+      id: model, name: model, provider: "openai", api, baseUrl,
+      reasoning: false, input: ["text"], contextWindow, maxTokens,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    }],
+    api: { [api]: openAICompletionsApi() },
+  }));
+  return { provider: "openai", modelId: model };
+}
+
+const host = new Proxy({}, {
+  get(_, name) {
+    if (typeof name !== "string" || name === "then") return undefined;
+    return async input => {
+      const result = JSON.parse(await globalThis.hostCall(name, JSON.stringify(input ?? null)));
+      if (result.error != null) throw new Error(result.error);
+      return result.value;
+    };
+  },
+});
+
+async function getAgent(harness, id) {
+  const conversation = await harness.conversation(id, context);
+  if (!conversation) throw new Error(`Unknown conversation: ${id}`);
+  const submit = (content, options = {}) =>
+    conversation.submit({ ...options, type: "input", content }, context);
+  async function ask(content, options = {}) {
+    const submission = await submit(content, options);
+    const settled = await submission.wait(context);
+    if (settled.status !== "done" || settled.type !== "input") {
+      throw new Error(`Submission ${submission.id}: ${JSON.stringify(settled)}`);
+    }
+    const entry = await conversation.commit(tx => tx.entry(durable.AssistantEntry, settled.answer), context);
+    if (!entry) throw new Error(`Missing answer: ${settled.answer}`);
+    return entry.model.flatMap(message => message.content)
+      .filter(block => block.type === "text").map(block => block.text).join("");
+  }
+  return { conversation, submit, ask };
+}
+
+async function open({ provider, sqlite }) {
+  const models = ai.createModels();
+  const defaultModel = installProvider(models, provider);
+  const storage = sqlite ? await SqliteStorage.open(database()) : new durable.MemoryStorage();
+  const harness = await durable.Harness.open(storage, {
+    models, registry: durable.createRegistry(),
+    settings: { compaction: { enabled: false }, retry: { enabled: false } },
+  }, context);
+
+  async function agent({ id = "default", instructions } = {}) {
+    if (!defaultModel) throw new Error("Agent requires a model provider");
+    // Allocate and name the conversation atomically, even for concurrent callers.
+    const conversationId = await harness.commit(async tx => {
+      const mapping = await tx.doc(AgentConversation, id, null);
+      if (mapping.conversationId !== null) return mapping.conversationId;
+      const record = await tx.createConversation({ ownership: { kind: "ownerless" } });
+      await durable.configure(tx, record.id, { model: defaultModel, thinkingLevel: "off", instructions });
+      mapping.conversationId = record.id;
+      return record.id;
+    }, context);
+    return getAgent(harness, conversationId);
+  }
+  return { context, models, defaultModel, host, agent, harness: async () => harness };
+}
+
+let pi;
+async function dispatch(req) {
+  switch (req.method) {
+    case "open":
+      if (pi) throw new Error("Box already open");
+      pi = await open(req);
+      return null;
+    case "run": {
+      const script = await import(req.module);
+      return script.default(pi, req.input);
+    }
+    case "agent":
+      return (await pi.agent(req.config ?? {})).conversation.id;
+    case "submit":
+    case "ask": {
+      const agent = await getAgent(await pi.harness(), req.id);
+      const result = await agent[req.method](req.content, { requestId: req.requestId || undefined });
+      return req.method === "submit" ? result.id : result;
+    }
+    case "wait": {
+      const submission = await (await pi.harness()).submission(req.id, context);
+      if (!submission) throw new Error(`Unknown submission: ${req.id}`);
+      return submission.wait(context);
+    }
+    case "close":
+      if (pi) await (await pi.harness()).close(context);
+      pi = undefined;
+      return null;
+    default:
+      throw new Error(`Unknown method: ${req.method}`);
+  }
+}
+
+export function call(req, complete) {
+  dispatch(req)
+    .then(value => JSON.stringify({ value: value ?? null }))
+    .catch(error => JSON.stringify({ error: String(error?.message ?? error) }))
+    .then(complete);
+}
