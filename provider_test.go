@@ -16,12 +16,22 @@ import (
 )
 
 func TestChatCompletions(t *testing.T) {
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test-key" {
 			t.Errorf("unexpected provider request: %s %s %v", r.Method, r.URL, r.Header)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, `data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":"Paris."},"finish_reason":null}]}
+		fmt.Fprint(w, `data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":"Par"},"finish_reason":null}]}
+
+`)
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprint(w, `data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"content":"is."},"finish_reason":null}]}
 
 data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
@@ -37,7 +47,37 @@ data: [DONE]
 		t.Fatal(err)
 	}
 	defer b.Close()
-	got, err := b.Run(ctx, `export default async pi => (await pi.agent()).ask('France?')`)
+	a, err := b.Agent(ctx, "default", pibox.AgentConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wc, stop := context.WithCancel(ctx)
+	defer stop()
+	watch, err := a.Watch(wc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type reply struct {
+		value any
+		err   error
+	}
+	result := make(chan reply, 1)
+	go func() {
+		got, err := b.Run(ctx, `export default async pi => (await pi.agent()).ask('France?')`)
+		result <- reply{got, err}
+	}()
+	for {
+		state := nextState(t, ctx, watch)
+		if state.Busy && state.Partial == "Par" {
+			break
+		}
+	}
+	stop()
+	for range watch.Updates {
+	}
+	close(release)
+	answer := <-result
+	got, err := answer.value, answer.err
 	if err != nil || got != "Paris." {
 		t.Fatalf("got %v, %v", got, err)
 	}
@@ -45,6 +85,7 @@ data: [DONE]
 
 func TestToolRoundTrip(t *testing.T) {
 	var calls atomic.Int32
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -74,6 +115,10 @@ data: [DONE]
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	b, err := pibox.Open(ctx, pibox.WithProvider(provider.OpenAICompatible{BaseURL: server.URL + "/v1", Model: "test"}), pibox.WithTool(pibox.Tool{Name: "lookup", Description: "Look up a record", Parameters: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]string{"type": "integer"}}}}, func(ctx context.Context, in struct{ ID int }) (string, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
 		return fmt.Sprintf("record-%d", in.ID), ctx.Err()
 	}))
 	if err != nil {
@@ -84,7 +129,37 @@ data: [DONE]
 	if err != nil {
 		t.Fatal(err)
 	}
-	text, err := a.Ask(ctx, "Find record 42")
+	watch, err := a.Watch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := a.Submit(ctx, pibox.Input{Content: "Find record 42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		state := nextState(t, ctx, watch)
+		if len(state.Tools) == 1 && state.Tools[0].Status == "running" {
+			tool := state.Tools[0]
+			if tool.Name != "lookup" || tool.CallID != "call_1" || !state.Busy {
+				t.Fatal(state)
+			}
+			break
+		}
+	}
+	close(release)
+	settled, err := sub.Wait(ctx)
+	if err != nil || settled.Status != "done" {
+		t.Fatal(settled, err)
+	}
+	var text string
+	for {
+		state := nextState(t, ctx, watch)
+		if !state.Busy && state.AssistantID == settled.Answer {
+			text = state.AssistantText
+			break
+		}
+	}
 	if err != nil || text != "Found" || calls.Load() != 2 {
 		t.Fatalf("got %q, %v, calls=%d", text, err, calls.Load())
 	}

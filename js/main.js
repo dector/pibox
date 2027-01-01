@@ -53,6 +53,23 @@ const host = new Proxy({}, {
   },
 });
 
+function textOf(messages) {
+  return messages.flatMap(message => message.content)
+    .filter(block => block.type === "text").map(block => block.text).join("");
+}
+
+function snapshot(view) {
+  const live = view.docs["pi.live"] ?? {};
+  const partial = live.generation?.message;
+  const last = view.entries.findLast(entry => entry.kind === durable.AssistantEntry.kind);
+  return {
+    conversationId: view.conversation.id, busy: !!live.run,
+    partial: partial ? textOf([partial]) : "",
+    assistantId: last?.id, assistantText: textOf(last?.model ?? []),
+    tools: live.tools, failure: live.runFailure,
+  };
+}
+
 async function getAgent(harness, id) {
   const conversation = await harness.conversation(id, context);
   if (!conversation) throw new Error(`Unknown conversation: ${id}`);
@@ -66,8 +83,7 @@ async function getAgent(harness, id) {
     }
     const entry = await conversation.commit(tx => tx.entry(durable.AssistantEntry, settled.answer), context);
     if (!entry) throw new Error(`Missing answer: ${settled.answer}`);
-    return entry.model.flatMap(message => message.content)
-      .filter(block => block.type === "text").map(block => block.text).join("");
+    return textOf(entry.model);
   }
   return { conversation, submit, ask };
 }
@@ -116,7 +132,7 @@ async function open({ provider, sqlite, tools }) {
 }
 
 let pi;
-async function dispatch(req, waiter) {
+async function dispatch(req, waiter, notify) {
   switch (req.method) {
     case "open":
       if (pi) throw new Error("Box already open");
@@ -134,6 +150,19 @@ async function dispatch(req, waiter) {
       const result = await agent[req.method](req.content, { requestId: req.requestId || undefined });
       return req.method === "submit" ? result.id : result;
     }
+    case "watch": {
+      const { conversation } = await getAgent(await pi.harness(), req.id);
+      const watch = await conversation.watch(waiter);
+      const initial = snapshot(watch.value);
+      watch.start(async call => {
+        if (call.kind === "value") notify(JSON.stringify({ value: snapshot(call.value) }));
+      });
+      watch.closed.then(end => {
+        const failed = end.kind === "failed" || end.kind === "listener_error";
+        notify(JSON.stringify({ end: end.kind, error: failed ? String(end.error ?? end.kind) : undefined }));
+      });
+      return initial;
+    }
     case "wait": {
       const submission = await (await pi.harness()).submission(req.id, waiter);
       if (!submission) throw new Error(`Unknown submission: ${req.id}`);
@@ -148,9 +177,9 @@ async function dispatch(req, waiter) {
   }
 }
 
-export function call(req, complete) {
-  const observer = req.method === "wait" ? chord.withCancel(context) : undefined;
-  dispatch(req, observer?.context)
+export function call(req, complete, notify) {
+  const observer = req.method === "wait" || req.method === "watch" ? chord.withCancel(context) : undefined;
+  dispatch(req, observer?.context, notify)
     .then(value => JSON.stringify({ value: value ?? null }))
     .catch(error => JSON.stringify({ error: String(error?.message ?? error) || "Script failed" }))
     .then(complete);
