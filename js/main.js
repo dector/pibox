@@ -72,23 +72,41 @@ async function getAgent(harness, id) {
   return { conversation, submit, ask };
 }
 
-async function open({ provider, sqlite }) {
+async function open({ provider, sqlite, tools }) {
+  const registry = durable.createRegistry();
+  const installed = new Map((tools ?? []).map(spec => {
+    const tool = durable.defineTool({
+      ...spec,
+      async execute(args) {
+        const result = JSON.parse(await globalThis.hostTool(spec.name, JSON.stringify(args)));
+        if (result.error != null) throw new Error(result.error);
+        const text = typeof result.value === "string" ? result.value : JSON.stringify(result.value);
+        return { output: [{ type: "text", text }] };
+      },
+    });
+    return [spec.name, tool];
+  }));
+  if (installed.size) registry.install(durable.defineExtension({ name: "pibox", tools: [...installed.values()] }));
   const models = ai.createModels();
   const defaultModel = installProvider(models, provider);
   const storage = sqlite ? await SqliteStorage.open(database()) : new durable.MemoryStorage();
   const harness = await durable.Harness.open(storage, {
-    models, registry: durable.createRegistry(),
+    models, registry,
     settings: { compaction: { enabled: false }, retry: { enabled: false } },
   }, context);
 
-  async function agent({ id = "default", instructions } = {}) {
+  async function agent({ id = "default", instructions, tools } = {}) {
     if (!defaultModel) throw new Error("Agent requires a model provider");
+    const selected = (tools ?? []).map(name => {
+      if (!installed.has(name)) throw new Error(`Unknown tool: ${name}`);
+      return installed.get(name);
+    });
     // Allocate and name the conversation atomically, even for concurrent callers.
     const conversationId = await harness.commit(async tx => {
       const mapping = await tx.doc(AgentConversation, id, null);
       if (mapping.conversationId !== null) return mapping.conversationId;
       const record = await tx.createConversation({ ownership: { kind: "ownerless" } });
-      await durable.configure(tx, record.id, { model: defaultModel, thinkingLevel: "off", instructions });
+      await durable.configure(tx, record.id, { model: defaultModel, thinkingLevel: "off", instructions, tools: selected });
       mapping.conversationId = record.id;
       return record.id;
     }, context);

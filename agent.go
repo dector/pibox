@@ -7,7 +7,8 @@ import (
 
 // AgentConfig supplies initial settings only when creating a named conversation.
 type AgentConfig struct {
-	Instructions string `json:"instructions,omitempty"`
+	Instructions string   `json:"instructions,omitempty"`
+	Tools        []string `json:"tools,omitempty"`
 }
 
 // Agent references a conversation in one live Box.
@@ -22,7 +23,7 @@ func (b *Box) Agent(ctx context.Context, name string, cfg AgentConfig) (*Agent, 
 		return nil, errors.New("agent name is required")
 	}
 	a := &Agent{box: b}
-	err := b.call(ctx, map[string]any{"method": "agent", "config": map[string]string{"id": name, "instructions": cfg.Instructions}}, &a.id)
+	err := b.call(ctx, map[string]any{"method": "agent", "config": map[string]any{"id": name, "instructions": cfg.Instructions, "tools": cfg.Tools}}, &a.id)
 	if err != nil {
 		return nil, err
 	}

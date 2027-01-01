@@ -25,6 +25,8 @@ type config struct {
 	path      *string
 	provider  *provider.Config
 	functions map[string]host.Function
+	handlers  map[string]host.Function
+	tools     []Tool
 }
 
 // Option configures Open.
@@ -65,11 +67,12 @@ func WithFunction[I, O any](name string, fn func(context.Context, I) (O, error))
 
 // Box serializes operations on one shared, trusted runtime.
 type Box struct {
-	engine    *engine.Engine
-	store     *storage.Store
-	closing   atomic.Bool
-	closeOnce sync.Once
-	closeErr  error
+	engine      *engine.Engine
+	store       *storage.Store
+	closing     atomic.Bool
+	cancelTools context.CancelFunc
+	closeOnce   sync.Once
+	closeErr    error
 }
 
 // Open starts a Box. ctx controls the runtime lifetime. Always call Close.
@@ -77,7 +80,7 @@ func Open(ctx context.Context, options ...Option) (*Box, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cfg := config{functions: make(map[string]host.Function)}
+	cfg := config{functions: make(map[string]host.Function), handlers: make(map[string]host.Function)}
 	for _, o := range options {
 		if err := o(&cfg); err != nil {
 			return nil, err
@@ -87,12 +90,13 @@ func Open(ctx context.Context, options ...Option) (*Box, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Box{}
+	toolCtx, cancelTools := context.WithCancel(ctx)
+	b := &Box{cancelTools: cancelTools}
 	var current context.Context // accessed only on the event loop
 	opts := engine.Options{Modules: guest.Modules,
 		OnRequest: func(ctx context.Context) { current = ctx },
 		Setup: func(loop *eventloop.Loop) map[string]any {
-			return map[string]any{"hostCall": host.Bind(loop, func() context.Context { return current }, cfg.functions)}
+			return map[string]any{"hostTool": host.Bind(loop, func() context.Context { return toolCtx }, cfg.handlers), "hostCall": host.Bind(loop, func() context.Context { return current }, cfg.functions)}
 		}}
 	if p := cfg.provider; p != nil && p.Kind == "openai" {
 		opts.Web.Client = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -110,15 +114,17 @@ func Open(ctx context.Context, options ...Option) (*Box, error) {
 	if cfg.path != nil {
 		b.store, err = storage.Open(ctx, *cfg.path)
 		if err != nil {
+			cancelTools()
 			return nil, err
 		}
 		opts.Globals = map[string]any{"hostSQL": moejs.NativeFunc(b.store.SQL)}
 	}
 	b.engine, err = engine.Open(ctx, src, opts)
 	if err == nil {
-		err = b.engine.Call(ctx, map[string]any{"method": "open", "provider": cfg.provider, "sqlite": b.store != nil}, nil)
+		err = b.engine.Call(ctx, map[string]any{"method": "open", "provider": cfg.provider, "sqlite": b.store != nil, "tools": cfg.tools}, nil)
 	}
 	if err != nil {
+		cancelTools()
 		if b.engine != nil {
 			b.engine.Close()
 		}
@@ -135,6 +141,7 @@ func Open(ctx context.Context, options ...Option) (*Box, error) {
 func (b *Box) Close() error {
 	b.closeOnce.Do(func() {
 		b.closing.Store(true)
+		b.cancelTools()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		b.closeErr = b.engine.Call(ctx, map[string]string{"method": "close"}, nil)
