@@ -27,10 +27,14 @@ func (f fake) configuration() (Config, error) { return Config{Kind: "fake", Resp
 // OpenAICompatible uses streaming chat completions by default. BaseURL includes the API
 // prefix (e.g. /v1). The optional API key is added by Go, not sent into JS.
 type OpenAICompatible struct {
-	API           string `json:"api,omitempty"` // "chat" (default) or "responses"
-	BaseURL       string `json:"baseURL"`
-	APIKey        string `json:"-"`
-	Model         string `json:"model"`
+	API     string `json:"api,omitempty"` // "chat" (default) or "responses"
+	BaseURL string `json:"baseURL"`
+	APIKey  string `json:"-"`
+	// Model and ThinkingLevel are defaults for new agents. Empty values leave
+	// the choice to the endpoint unless the agent overrides them.
+	Model string `json:"model,omitempty"`
+	// ThinkingLevel is off, minimal, low, medium, high, xhigh, or max.
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 	ContextWindow int    `json:"contextWindow"`
 	MaxTokens     int    `json:"maxTokens"`
 }
@@ -44,8 +48,10 @@ func (p OpenAICompatible) configuration() (Config, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return Config{}, errors.New("expected an HTTP(S) provider base URL without credentials, query or fragment")
 	}
-	if strings.TrimSpace(p.Model) == "" {
-		return Config{}, errors.New("provider model is required")
+	switch p.ThinkingLevel {
+	case "", "off", "minimal", "low", "medium", "high", "xhigh", "max":
+	default:
+		return Config{}, errors.New("invalid provider thinking level")
 	}
 	if p.ContextWindow == 0 {
 		p.ContextWindow = 128000

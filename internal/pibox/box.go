@@ -62,7 +62,7 @@ func WithProviderHTTP(policy provider.HTTPPolicy) Option {
 	}
 }
 
-// WithProvider sets the session's default model.
+// WithProvider sets the session's provider and agent defaults.
 func WithProvider(p provider.Provider) Option {
 	return func(c *config) error {
 		cfg, err := provider.Resolve(p)

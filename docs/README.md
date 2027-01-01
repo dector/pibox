@@ -92,8 +92,9 @@ for pagination or [ask.ts](../examples/basic/ask.ts) for the equivalent JS looku
 
 - Give each new input a new request ID. Keep the name, content and nonempty
   request ID together if you may need to retry after losing the receipt.
-- Reopening `guide` does not change its instructions, model or tool selection.
-  Set them on first creation. Use a new name for a differently configured agent.
+- Reopening `guide` does not change its instructions, model, thinking level or
+  tool selection. Set them on first creation. Use a new name for a differently
+  configured agent.
 - If `Wait` returns no Go error, still check `Status`. `unanswered` is a
   terminal result. Inspect `Reason` and `Detail`; retrying admission with the
   same ID is not a request for a fresh answer.
@@ -113,6 +114,15 @@ provider.OpenAICompatible{
 
 Supply the API prefix, not the full `/chat/completions` path. Go adds the
 optional bearer token to the outgoing request. Use HTTPS for remote endpoints.
+
+For both `Model` and `ThinkingLevel`, a new agent uses its own nonempty override
+first, then the provider config. Set overrides in Go with `AgentConfig` or in
+JS with `pi.agent({ model, thinkingLevel })`. If neither supplies a value, the
+request omits the corresponding field. Model IDs are passed through as supplied.
+There is no discovery or fallback; if the endpoint requires a model ID, supply one.
+Thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`.
+`off` sends an explicit effort of `none`; it is not the same as omitting effort.
+Use values the endpoint accepts: pibox does not detect support or lower the effort.
 
 Choose the callback by **who decides to invoke it**. Both accept a Go function
 of type `func(context.Context, I) (O, error)` with JSON-compatible values.

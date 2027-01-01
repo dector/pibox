@@ -53,11 +53,12 @@ have stopped. Handlers must honor cancellation.
   for type-only imports. Runtime imports are limited to `@earendil-works/pi-durable`,
   `@earendil-works/pi-ai/models` and `@earendil-works/chord/context`.
   No filesystem or npm resolution is available.
-- The managed provider supports one text model per box. The real endpoint must
-  stream `POST /chat/completions`. The Go client rejects redirects and has a
-  five-minute timeout. There is no model discovery.
+- A box uses one provider endpoint for all agents. The real endpoint must
+  stream `POST /chat/completions` or `POST /responses`, as configured. The Go
+  client rejects redirects and has a five-minute timeout. There is no model
+  discovery; the endpoint decides which model IDs and effort values it accepts.
 - `ContextWindow` defaults to 128000 and `MaxTokens` to 8192. Set both to match
-  the model. Automatic retries and compaction are off. Plan how to handle
+  the models used in the box. Automatic retries and compaction are off. Plan how to handle
   transient failures and long conversations before deploying.
 
 [Integration guide](README.md) · [Proposed roadmap](roadmap.md)

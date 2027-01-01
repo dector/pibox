@@ -9,6 +9,10 @@ import (
 type AgentConfig struct {
 	Instructions string   `json:"instructions,omitempty"`
 	Tools        []string `json:"tools,omitempty"`
+	// Model and ThinkingLevel override the provider defaults when nonempty.
+	Model string `json:"model,omitempty"`
+	// ThinkingLevel is off, minimal, low, medium, high, xhigh, or max.
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 }
 
 // Agent references a conversation in one live Box.
@@ -23,7 +27,10 @@ func (b *Box) Agent(ctx context.Context, name string, cfg AgentConfig) (*Agent, 
 		return nil, errors.New("agent name is required")
 	}
 	a := &Agent{box: b}
-	err := b.call(ctx, map[string]any{"method": "agent", "config": map[string]any{"id": name, "instructions": cfg.Instructions, "tools": cfg.Tools}}, &a.id)
+	err := b.call(ctx, map[string]any{"method": "agent", "config": map[string]any{
+		"id": name, "instructions": cfg.Instructions, "tools": cfg.Tools,
+		"model": cfg.Model, "thinkingLevel": cfg.ThinkingLevel,
+	}}, &a.id)
 	if err != nil {
 		return nil, err
 	}

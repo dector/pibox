@@ -39,7 +39,7 @@ func WithSQLite(path string) Option {
 	return impl.WithSQLite(path)
 }
 
-// WithProvider sets the session's default model.
+// WithProvider sets the session's provider and agent defaults.
 func WithProvider(p provider.Provider) Option {
 	return impl.WithProvider(p)
 }

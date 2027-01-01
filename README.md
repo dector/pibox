@@ -67,10 +67,13 @@ provider.OpenAICompatible{
 }
 ```
 
-One model per box. The endpoint must support streaming `POST /chat/completions`.
-Go attaches the bearer token. No model discovery or PWK-specific metadata is
-required. `ContextWindow` and `MaxTokens` default to 128000 and 8192; set them
-for your model. The managed harness disables retries and compaction.
+One provider endpoint per box: streaming `POST /chat/completions` by default,
+or `POST /responses` with `API: "responses"`. Go attaches the bearer token.
+`Model` and `ThinkingLevel` are optional box defaults; a new agent can override
+both. If neither layer specifies a field, pibox leaves it out of the request.
+The endpoint decides which models and efforts it accepts. `ContextWindow` and
+`MaxTokens` default to 128000 and 8192 and apply across the box. The managed
+harness disables retries and compaction.
 
 ## Script interface
 
@@ -80,8 +83,8 @@ Both await `export default (pi, input) => ...`. Inputs and results use JSON;
 Go receives `any` (`float64` for numbers). Each run evaluates a fresh entry
 module. Globals and the managed harness live until the box closes.
 
-- `await pi.agent({ id, instructions, tools })` opens or creates a named agent.
-  The default ID is `"default"`. Instructions, model and selected tools apply at
+- `await pi.agent({ id, instructions, tools, model, thinkingLevel })` opens or
+  creates a named agent. The default ID is `"default"`. These settings apply at
   **creation**. Reopening an existing ID does not reconfigure it.
 - `await agent.ask(text, { requestId })` returns assistant text.
 - `await agent.submit(text, { requestId })` returns an upstream submission.
