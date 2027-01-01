@@ -2,6 +2,7 @@ package pibox_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/dector/pibox"
 	"github.com/dector/pibox/provider"
@@ -86,5 +87,49 @@ data: [DONE]
 	text, err := a.Ask(ctx, "Find record 42")
 	if err != nil || text != "Found" || calls.Load() != 2 {
 		t.Fatalf("got %q, %v, calls=%d", text, err, calls.Load())
+	}
+}
+
+func TestCancelWait(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	b, err := pibox.Open(ctx, pibox.WithProvider(provider.OpenAICompatible{BaseURL: server.URL + "/v1", Model: "test"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	a, err := b.Agent(ctx, "helper", pibox.AgentConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := a.Submit(ctx, pibox.Input{Content: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, stop := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer stop()
+	_, err = s.Wait(short)
+	close(release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait: %v", err)
+	}
+	got, err := s.Wait(ctx)
+	if err != nil || got.Status != "done" {
+		t.Fatalf("settlement: %+v, %v", got, err)
 	}
 }

@@ -88,8 +88,12 @@ type Settlement struct {
 }
 
 // Wait awaits this exact submission. Check Status for "done" or "unanswered".
+// Canceling ctx detaches only this waiter; the agent continues running.
 func (s *Submission) Wait(ctx context.Context) (Settlement, error) {
 	var result Settlement
-	err := s.box.call(ctx, map[string]any{"method": "wait", "id": s.id}, &result)
+	if s.box.closing.Load() {
+		return result, errors.New("pibox closed")
+	}
+	err := s.box.engine.Observe(ctx, map[string]any{"method": "wait", "id": s.id}, &result)
 	return result, err
 }

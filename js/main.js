@@ -116,7 +116,7 @@ async function open({ provider, sqlite, tools }) {
 }
 
 let pi;
-async function dispatch(req) {
+async function dispatch(req, waiter) {
   switch (req.method) {
     case "open":
       if (pi) throw new Error("Box already open");
@@ -135,9 +135,9 @@ async function dispatch(req) {
       return req.method === "submit" ? result.id : result;
     }
     case "wait": {
-      const submission = await (await pi.harness()).submission(req.id, context);
+      const submission = await (await pi.harness()).submission(req.id, waiter);
       if (!submission) throw new Error(`Unknown submission: ${req.id}`);
-      return submission.wait(context);
+      return submission.wait(waiter);
     }
     case "close":
       if (pi) await (await pi.harness()).close(context);
@@ -149,8 +149,10 @@ async function dispatch(req) {
 }
 
 export function call(req, complete) {
-  dispatch(req)
+  const observer = req.method === "wait" ? chord.withCancel(context) : undefined;
+  dispatch(req, observer?.context)
     .then(value => JSON.stringify({ value: value ?? null }))
-    .catch(error => JSON.stringify({ error: String(error?.message ?? error) }))
+    .catch(error => JSON.stringify({ error: String(error?.message ?? error) || "Script failed" }))
     .then(complete);
+  return observer?.cancel;
 }

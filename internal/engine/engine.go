@@ -141,21 +141,27 @@ func (e *Engine) Run(ctx context.Context, name, source string, input, out any) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	m, err := compile(name, source)
+	m, err := moejs.CompileWith(name, source, moejs.CompileOptions{Context: ctx, TypeScript: strings.HasSuffix(name, ".ts")})
 	if err != nil {
 		return err
 	}
 	req := map[string]any{"method": "run", "module": e.runSpec, "input": input}
-	return e.invoke(ctx, req, out, m)
+	return e.invoke(ctx, req, out, m, false)
 }
 
 // Call serializes requests through completion. Cancellation after dispatch
 // stops the engine permanently; cancellation while waiting does not.
 func (e *Engine) Call(ctx context.Context, req, out any) error {
-	return e.invoke(ctx, req, out, nil)
+	return e.invoke(ctx, req, out, nil, false)
 }
 
-func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module) error {
+// Observe is for trusted read-only operations whose call returns a JS cancel
+// function. Detaching a waiter must not interrupt the underlying durable run.
+func (e *Engine) Observe(ctx context.Context, req, out any) error {
+	return e.invoke(ctx, req, out, nil, true)
+}
+
+func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module, observe bool) error {
 	select {
 	case e.busy <- struct{}{}:
 		defer func() { <-e.busy }()
@@ -181,6 +187,7 @@ func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module) erro
 	defer cancel()
 	result := make(chan string, 1)
 	returned := make(chan error, 1)
+	var detach moejs.Value // event loop only
 	e.loop.RunOnLoop(func(rt *moejs.Runtime) {
 		if e.onRequest != nil {
 			e.onRequest(request)
@@ -199,7 +206,7 @@ func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module) erro
 		})
 		raw, err := rt.ParseJSON(data)
 		if err == nil {
-			_, err = rt.CallFunction(e.call, moejs.Undefined(), raw, complete)
+			detach, err = rt.CallFunction(e.call, moejs.Undefined(), raw, complete)
 		}
 		returned <- err
 	})
@@ -208,7 +215,18 @@ func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module) erro
 	for {
 		select {
 		case <-ctx.Done():
-			e.stop(ctx.Err())
+			if observe {
+				// Queued behind the initial invocation and before the next call.
+				e.loop.RunOnLoop(func(rt *moejs.Runtime) {
+					if detach.IsObject() && detach.AsObject().IsCallable() {
+						if _, err := rt.CallFunction(detach, moejs.Undefined()); err != nil {
+							e.stop(err)
+						}
+					}
+				})
+			} else {
+				e.stop(ctx.Err())
+			}
 			return ctx.Err()
 		case <-e.ctx.Done():
 			return context.Cause(e.ctx)
