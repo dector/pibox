@@ -68,3 +68,32 @@ func TestModelFreeScript(t *testing.T) {
 		t.Fatal("expected missing provider error")
 	}
 }
+
+func TestGoAgent(t *testing.T) {
+	ctx := t.Context()
+	b, err := pibox.Open(ctx, pibox.WithProvider(provider.Fake("first", "second")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	a, err := b.Agent(ctx, "guide", pibox.AgentConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := a.Submit(ctx, pibox.Input{Content: "Hello", RequestID: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.Wait(ctx)
+	if err != nil || result.ID != s.ID() || result.ConversationID != a.ID() || result.RequestID != "one" || result.Status != "done" || result.Answer == 0 {
+		t.Fatalf("got %+v, %v", result, err)
+	}
+	got, err := b.Run(ctx, `export default async pi => (await pi.agent({id:"guide"})).ask("Hello",{requestId:"one"})`)
+	if err != nil || got != "first" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	text, err := a.Ask(ctx, "Next")
+	if err != nil || text != "second" {
+		t.Fatalf("got %q, %v", text, err)
+	}
+}
