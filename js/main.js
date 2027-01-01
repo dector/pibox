@@ -70,9 +70,14 @@ function snapshot(view) {
   };
 }
 
-async function getAgent(harness, id) {
-  const conversation = await harness.conversation(id, context);
+async function getConversation(harness, id, ctx) {
+  const conversation = await harness.conversation(id, ctx);
   if (!conversation) throw new Error(`Unknown conversation: ${id}`);
+  return conversation;
+}
+
+async function getAgent(harness, id) {
+  const conversation = await getConversation(harness, id, context);
   const submit = (content, options = {}) =>
     conversation.submit({ ...options, type: "input", content }, context);
   async function ask(content, options = {}) {
@@ -150,8 +155,13 @@ async function dispatch(req, waiter, notify) {
       const result = await agent[req.method](req.content, { requestId: req.requestId || undefined });
       return req.method === "submit" ? result.id : result;
     }
+    case "entries": {
+      const conversation = await getConversation(await pi.harness(), req.id, waiter);
+      const { limit, cursor, ...query } = req.query;
+      return conversation.entries(query, limit, cursor, waiter);
+    }
     case "watch": {
-      const { conversation } = await getAgent(await pi.harness(), req.id);
+      const conversation = await getConversation(await pi.harness(), req.id, waiter);
       const watch = await conversation.watch(waiter);
       const initial = snapshot(watch.value);
       watch.start(async call => {
@@ -178,7 +188,7 @@ async function dispatch(req, waiter, notify) {
 }
 
 export function call(req, complete, notify) {
-  const observer = req.method === "wait" || req.method === "watch" ? chord.withCancel(context) : undefined;
+  const observer = ["wait", "watch", "entries"].includes(req.method) ? chord.withCancel(context) : undefined;
   dispatch(req, observer?.context, notify)
     .then(value => JSON.stringify({ value: value ?? null }))
     .catch(error => JSON.stringify({ error: String(error?.message ?? error) || "Script failed" }))

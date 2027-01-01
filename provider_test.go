@@ -160,8 +160,26 @@ data: [DONE]
 			break
 		}
 	}
-	if err != nil || text != "Found" || calls.Load() != 2 {
-		t.Fatalf("got %q, %v, calls=%d", text, err, calls.Load())
+	if text != "Found" || calls.Load() != 2 {
+		t.Fatalf("got %q, calls=%d", text, calls.Load())
+	}
+	page, err := a.Conversation().Entries(ctx, pibox.EntryQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var toolResult, toolCall bool
+	for _, entry := range page.Entries {
+		switch entry.Kind {
+		case "pi.tool-result":
+			toolResult = entry.Text() == "record-42"
+		case "pi.assistant":
+			if entry.ID != settled.Answer {
+				toolCall = entry.Text() == "" && len(entry.Model) > 0
+			}
+		}
+	}
+	if !toolResult || !toolCall {
+		t.Fatalf("missing tool round: %+v", page)
 	}
 }
 
