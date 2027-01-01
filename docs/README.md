@@ -133,6 +133,10 @@ Set `provider.OpenAICompatible.API` to `"responses"` for streaming `POST /respon
 
 ### HTTP diagnostics and retries
 
-`pibox.WithProviderHTTP(provider.HTTPPolicy{MaxRetries: 2, Observe: observe})` opts into structured diagnostics at the HTTP boundary. `observe` receives a `*provider.ProviderError` for a rejected request, nil otherwise. This hook is shared by the box; isolate attempts in separate boxes when correlating errors. Treat all strings as private, untrusted provider data. Only HTTP status is included in `Error()`. JSON parsing is bounded at 64 KiB.
+`pibox.WithProviderHTTP(provider.HTTPPolicy{MaxRetries: 2, Attempt: attempt, Observe: observe})` opts into structured diagnostics at the HTTP boundary. Both callbacks are optional and shared by the box. Events from concurrent requests can interleave.
+
+`attempt` receives a `provider.HTTPAttempt` before each transport call (`Phase: "start"`) and when headers arrive or transport fails (`Phase: "finish"`), without waiting for the body. `Number` starts at 1 per request and increments on retries. `Status` is the HTTP status, or zero on start or transport error. No bodies, headers, URLs or error details are passed.
+
+`observe` runs once per request after retries. It receives a `*provider.ProviderError` for a rejected request, nil otherwise. Isolate attempts in separate boxes when correlating errors. Treat all strings as private, untrusted provider data. Only HTTP status is included in `Error()`. JSON parsing is bounded at 64 KiB.
 
 Retries default to zero (maximum three). Only replayable POSTs rejected with 408, 429, 500, 502, 503 or 504 are eligible; explicit quota exhaustion and `X-Should-Retry: false` suppress retries. Backoff starts at one second and doubles. Longer `Retry-After` delays are respected up to 30 seconds; longer cooldowns skip automatic retries. Transport errors and already accepted streams are never replayed by this policy.

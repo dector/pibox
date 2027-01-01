@@ -23,12 +23,22 @@ func (e *ProviderError) Error() string {
 	return fmt.Sprintf("model provider returned HTTP %d", e.HTTPStatus)
 }
 
+// HTTPAttempt reports a transport event without request or response content.
+type HTTPAttempt struct {
+	Number int    // Starts at 1 for each request and increments on retries.
+	Phase  string // "start" before transport, "finish" on headers or error.
+	Status int    // HTTP status on finish; zero on start or transport error.
+}
+
 // HTTPPolicy applies to individual requests before any stream is delivered.
 // Observe runs once per terminal request, with nil on success or transport error.
-// It may run concurrently for different agents and must not re-enter the Box.
+// Attempt runs synchronously before and after each transport attempt.
+// Both callbacks are optional, may run concurrently for different agents,
+// and must not re-enter the Box.
 type HTTPPolicy struct {
 	MaxRetries int
 	Observe    func(*ProviderError)
+	Attempt    func(HTTPAttempt)
 }
 
 const maxErrorBody = 64 << 10
@@ -83,7 +93,17 @@ func (p HTTPPolicy) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	for n := 0; ; n++ {
 		failure = nil
+		if p.Attempt != nil {
+			p.Attempt(HTTPAttempt{Number: n + 1, Phase: "start"})
+		}
 		resp, err := http.DefaultTransport.RoundTrip(req)
+		if p.Attempt != nil {
+			event := HTTPAttempt{Number: n + 1, Phase: "finish"}
+			if err == nil {
+				event.Status = resp.StatusCode
+			}
+			p.Attempt(event)
+		}
 		if err != nil || resp.StatusCode < 300 {
 			return resp, err
 		}
