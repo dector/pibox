@@ -146,22 +146,31 @@ func (e *Engine) Run(ctx context.Context, name, source string, input, out any) e
 		return err
 	}
 	req := map[string]any{"method": "run", "module": e.runSpec, "input": input}
-	return e.invoke(ctx, req, out, m, false)
+	return e.invoke(ctx, req, out, m, false, nil)
 }
 
 // Call serializes requests through completion. Cancellation after dispatch
 // stops the engine permanently; cancellation while waiting does not.
 func (e *Engine) Call(ctx context.Context, req, out any) error {
-	return e.invoke(ctx, req, out, nil, false)
+	return e.invoke(ctx, req, out, nil, false, nil)
 }
 
 // Observe is for trusted read-only operations whose call returns a JS cancel
 // function. Detaching a waiter must not interrupt the underlying durable run.
 func (e *Engine) Observe(ctx context.Context, req, out any) error {
-	return e.invoke(ctx, req, out, nil, true)
+	return e.invoke(ctx, req, out, nil, true, nil)
 }
 
-func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module, observe bool) error {
+// Subscribe releases the request slot after acquisition. notify runs on the
+// loop and must not block. Cancel ctx to detach, even after guest termination.
+func (e *Engine) Subscribe(ctx context.Context, req, initial any, notify func(string)) error {
+	return e.invoke(ctx, req, initial, nil, true, notify)
+}
+
+// Done closes when the event loop has exited.
+func (e *Engine) Done() <-chan struct{} { return e.done }
+
+func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module, observe bool, notify func(string)) error {
 	select {
 	case e.busy <- struct{}{}:
 		defer func() { <-e.busy }()
@@ -206,24 +215,37 @@ func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module, obse
 		})
 		raw, err := rt.ParseJSON(data)
 		if err == nil {
-			detach, err = rt.CallFunction(e.call, moejs.Undefined(), raw, complete)
+			args := []moejs.Value{raw, complete}
+			if notify != nil {
+				args = append(args, rt.Function("notify", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+					if len(args) != 1 || !args[0].IsString() {
+						return moejs.Undefined(), errors.New("expected notify(jsonString)")
+					}
+					notify(args[0].String())
+					return moejs.Undefined(), nil
+				}))
+			}
+			detach, err = rt.CallFunction(e.call, moejs.Undefined(), args...)
 		}
 		returned <- err
 	})
+	cancelObserver := func() {
+		// The initial invocation assigns detach on this same loop.
+		e.loop.RunOnLoop(func(rt *moejs.Runtime) {
+			if detach.IsObject() && detach.AsObject().IsCallable() {
+				if _, err := rt.CallFunction(detach, moejs.Undefined()); err != nil {
+					e.stop(err)
+				}
+			}
+		})
+	}
 	// A synchronous completion can precede a throw or even a busy loop.
 	var reply <-chan string
 	for {
 		select {
 		case <-ctx.Done():
 			if observe {
-				// Queued behind the initial invocation and before the next call.
-				e.loop.RunOnLoop(func(rt *moejs.Runtime) {
-					if detach.IsObject() && detach.AsObject().IsCallable() {
-						if _, err := rt.CallFunction(detach, moejs.Undefined()); err != nil {
-							e.stop(err)
-						}
-					}
-				})
+				cancelObserver()
 			} else {
 				e.stop(ctx.Err())
 			}
@@ -239,6 +261,9 @@ func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module, obse
 			}
 			reply = result
 		case s := <-reply:
+			if notify != nil {
+				context.AfterFunc(ctx, cancelObserver)
+			}
 			return decode(s, out)
 		}
 	}

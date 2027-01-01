@@ -157,3 +157,32 @@ func TestInterrupt(t *testing.T) {
 		})
 	}
 }
+
+func TestSubscriptionDetachesDuringCall(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	e := open(t, ctx, `
+ let send, finish;
+ export function call(method, complete, notify) {
+   if (method === 'attach') {
+     send = notify;
+     complete('{"value":1}');
+     return () => finish('{"value":3}');
+   }
+   finish = complete;
+   send('2');
+ }`, Options{})
+	watch, stop := context.WithCancel(ctx)
+	defer stop()
+	var initial, final int
+	update := make(chan string, 1)
+	if err := e.Subscribe(watch, "attach", &initial, func(s string) { update <- s; stop() }); err != nil || initial != 1 {
+		t.Fatal(initial, err)
+	}
+	if err := e.Call(ctx, "run", &final); err != nil || final != 3 {
+		t.Fatal(final, err)
+	}
+	if got := <-update; got != "2" {
+		t.Fatal(got)
+	}
+}
