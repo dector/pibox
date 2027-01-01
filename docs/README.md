@@ -77,21 +77,18 @@ func main() {
     if err != nil { panic(err) }
     if result.Status != "done" { panic(result.Reason) }
 
-    text, err := box.Run(ctx, `
-        export default async function (pi, input) {
-            const guide = await pi.agent({ id: "guide" })
-            return guide.ask(input.Content, { requestId: input.RequestID })
-        }
-    `, pibox.WithInput(input))
+    answer, err := guide.Conversation().Entry(ctx, result.Answer)
     if err != nil { panic(err) }
-    fmt.Println(sub.ID(), result.Answer, text)
+    fmt.Println(sub.ID(), result.Answer, answer.Text())
 }
 ```
 
+A script in the same box can access this conversation with `await pi.agent({ id: "guide" })`.
+
 Both runs should print the same submission ID, assistant entry ID and `Paris.`.
-`result.Answer` is an **entry ID**, not text. The JS call deliberately retries
-that input to read the text without consuming another model response. For raw
-content blocks, look up `AssistantEntry` as in [ask.ts](../examples/basic/ask.ts).
+`result.Answer` is an **entry ID**, not text. Reading the entry consumes no
+model response. See [conversation history](../README.md#read-conversation-history)
+for pagination or [ask.ts](../examples/basic/ask.ts) for the equivalent JS lookup.
 
 - Give each new input a new request ID. Keep the name, content and nonempty
   request ID together if you may need to retry after losing the receipt.

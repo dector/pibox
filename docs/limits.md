@@ -21,6 +21,7 @@ Always call `Close`, even after cancellation. Don't close `pi.harness()` from JS
 | --- | --- | --- |
 | A queued Go call is canceled before dispatch | No guest call runs. | Keep using the box. |
 | Go `Submission.Wait(ctx)` times out | Only this observer detaches. Work continues. | Call `Wait` again on the same receipt with a fresh context. |
+| Go `Conversation.Entry` or `Entries` times out | Only the read detaches. | Retry the same lookup or page with a fresh context. |
 | Go `Agent.Watch(ctx)` is canceled | Only this subscription detaches. Work continues. | Attach again for a fresh snapshot, not missed events. |
 | An active `Run`, `RunFile`, `Agent`, `Ask` or `Submit` is canceled | The runtime stops, even if the script was waiting for a submission. A committed input may still exist. | Close the box. Reopen SQLite and retry with the original agent and request ID if admission was uncertain. |
 | The `Open` context ends | The runtime stops and tool contexts are canceled. | Close the box and discard its handles. |

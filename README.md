@@ -106,13 +106,43 @@ if err != nil { return err }
 result, err := submission.Wait(ctx)
 if err != nil { return err }
 if result.Status != "done" { return fmt.Errorf("unanswered: %s", result.Reason) }
-fmt.Println("assistant entry ID:", result.Answer)
+answer, err := agent.Conversation().Entry(ctx, result.Answer)
+if err != nil { return err }
+fmt.Println(answer.Text())
 ```
 
 `Submit` admits work. Reuse a nonempty request ID only for retries on the same
 agent. `Wait` observes that submission, not the next idle event. Canceling a
 wait detaches that observer without stopping the agent. Use `agent.Ask(ctx,
 text)` instead for a one-shot text reply.
+
+## Read conversation history
+
+`agent.Conversation()` gives you the underlying conversation without another
+model call. Run `go run ./examples/history` for an [offline example](examples/history/main.go).
+
+```go
+conversation := agent.Conversation()
+query := pibox.EntryQuery{Order: "ascending", Limit: 25}
+for {
+    page, err := conversation.Entries(ctx, query)
+    if err != nil { return err }
+    for _, entry := range page.Entries {
+        fmt.Println(entry.ID, entry.Kind, entry.Text())
+    }
+    if page.Next == nil { break }
+    query.Cursor = page.Next
+}
+```
+
+- The default query reads up to 50 entries, newest first. `MinEntryID` and
+  `MaxEntryID` are inclusive. Pass `Next` unchanged to the same scan.
+- History includes system and tool records, not just chat bubbles or the
+  model's active context. `Text()` joins string content and text blocks.
+  Inspect `Model` and `Data` for structured content, including tool calls.
+- `conversation.Entry(ctx, id)` returns `pibox.ErrEntryNotFound` if the entry
+  is missing or not visible in this conversation. After reopening SQLite,
+  reopen the named agent before looking up a saved entry ID.
 
 ## Watch a live agent
 
@@ -177,8 +207,9 @@ inside the handler, not just in the prompt.
   resources, even after cancellation. Close waits up to five seconds for guest
   shutdown before interrupting the loop.
 - Public calls serialize on one loop. Canceling a queued call leaves it usable.
-  Canceling an active call other than `Wait` or `Watch` stops the entire
-  runtime. Close and reopen it. Cancellation does not roll back an already committed admission.
+  Canceling `Wait`, `Watch`, `Entry` or `Entries` detaches that observer.
+  Canceling other active calls stops the runtime. Close and reopen it.
+  Cancellation does not roll back an already committed admission.
 - The engine retains imported module records. Bound the number of scripts per
   box for long-running services. Use separate boxes for independent sessions.
 
@@ -193,4 +224,4 @@ go vet ./...
 Only changing the JS guest requires Bun 1.4.2. Run `go generate ./internal/guest`
 to regenerate the embedded ESM and module exports. Commit them alongside the
 sources. `bash scripts/bundle-moejs.sh --check-embed` checks reproducibility.
-With JS dependencies installed, `tsc -p js` checks the TypeScript example.
+With JS dependencies installed, `tsc -p js` checks the TypeScript examples.
