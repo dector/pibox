@@ -27,11 +27,11 @@ function installProvider(models, config) {
     return { provider: "fake", modelId: "fake" };
   }
   if (config.kind !== "openai") throw new Error(`Unknown provider: ${config.kind}`);
-  const { baseURL: baseUrl, model, apiKey, contextWindow, maxTokens } = config;
+  const { baseURL: baseUrl, model, contextWindow, maxTokens } = config;
   const api = "openai-completions";
   models.setProvider(ai.createProvider({
     id: "openai", name: "OpenAI", baseUrl,
-    auth: { apiKey: { name: "openai", resolve: async () => ({ auth: { apiKey } }) } },
+    auth: { apiKey: { name: "openai", resolve: async () => ({ auth: { apiKey: "pibox-host" } }) } },
     models: [{
       id: model, name: model, provider: "openai", api, baseUrl,
       reasoning: false, input: ["text"], contextWindow, maxTokens,

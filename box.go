@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -36,12 +37,13 @@ func WithMemoryStorage() Option { return func(c *config) error { c.path = nil; r
 func WithSQLite(path string) Option { return func(c *config) error { c.path = &path; return nil } }
 
 // WithProvider sets the session's default model.
-func WithProvider(p provider.Config) Option {
+func WithProvider(p provider.Provider) Option {
 	return func(c *config) error {
-		if p.Kind != "fake" {
-			return fmt.Errorf("unsupported provider %q", p.Kind)
+		cfg, err := provider.Resolve(p)
+		if err != nil {
+			return err
 		}
-		c.provider = &p
+		c.provider = &cfg
 		return nil
 	}
 }
@@ -92,6 +94,19 @@ func Open(ctx context.Context, options ...Option) (*Box, error) {
 		Setup: func(loop *eventloop.Loop) map[string]any {
 			return map[string]any{"hostCall": host.Bind(loop, func() context.Context { return current }, cfg.functions)}
 		}}
+	if p := cfg.provider; p != nil && p.Kind == "openai" {
+		opts.Web.Client = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		opts.Web.Allow = func(r *http.Request) error {
+			if r.Method != http.MethodPost || r.URL.String() != p.BaseURL+"/chat/completions" || r.Host != r.URL.Host {
+				return errors.New("only the configured chat completions endpoint is available")
+			}
+			r.Header.Del("Authorization")
+			if p.APIKey != "" {
+				r.Header.Set("Authorization", "Bearer "+p.APIKey)
+			}
+			return nil
+		}
+	}
 	if cfg.path != nil {
 		b.store, err = storage.Open(ctx, *cfg.path)
 		if err != nil {
