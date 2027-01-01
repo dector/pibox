@@ -116,6 +116,9 @@ text)` instead for a one-shot text reply.
 
 ## Watch a live agent
 
+Try `go run ./examples/streaming` to watch one reply from Go and TypeScript.
+See the [streaming guide](docs/streaming.md) for UI and lifecycle patterns.
+
 Attach **before** starting work. `Watch` queues like other calls, but once it
 returns, updates can arrive during `Run`, `Ask` or `Wait`. The same watch follows
 successive submissions from both Go and JS.
