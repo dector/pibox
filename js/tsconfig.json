@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "paths": {
+      "@earendil-works/pi-durable": ["./node_modules/@earendil-works/pi-durable/dist/index.d.ts"]
+    }
+  },
+  "include": ["pibox.d.ts", "../examples/**/*.ts"]
+}
