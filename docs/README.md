@@ -130,3 +130,9 @@ before giving handlers access to external systems.
 ### Stateless Responses gateways
 
 Set `provider.OpenAICompatible.API` to `"responses"` for streaming `POST /responses` rather than the default `"chat"` (`POST /chat/completions`). Supply the same API prefix. Only the chosen endpoint is allowed. Responses sends full history, explicit instructions and `store: false`; it omits prompt cache keys and the output token limit for compatibility with raw Codex gateways. No automatic protocol fallback occurs.
+
+### HTTP diagnostics and retries
+
+`pibox.WithProviderHTTP(provider.HTTPPolicy{MaxRetries: 2, Observe: observe})` opts into structured diagnostics at the HTTP boundary. `observe` receives a `*provider.ProviderError` for a rejected request, nil otherwise. This hook is shared by the box; isolate attempts in separate boxes when correlating errors. Treat all strings as private, untrusted provider data. Only HTTP status is included in `Error()`. JSON parsing is bounded at 64 KiB.
+
+Retries default to zero (maximum three). Only replayable POSTs rejected with 408, 429, 500, 502, 503 or 504 are eligible; explicit quota exhaustion and `X-Should-Retry: false` suppress retries. Backoff starts at one second and doubles. Longer `Retry-After` delays are respected up to 30 seconds; longer cooldowns skip automatic retries. Transport errors and already accepted streams are never replayed by this policy.

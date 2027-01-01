@@ -1,0 +1,70 @@
+package provider
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestHTTPPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		code       string
+		retryAfter string
+		wantCalls  int
+	}{
+		{"bad model", 400, "invalid_value", "", 1}, {"quota", 429, "insufficient_quota", "", 1}, {"cooldown", 429, "rate_limit_exceeded", "80", 1}, {"overload", 503, "unavailable", "", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			payload := `{"error":{"code":"` + tc.code + `","type":"provider_error","param":"model","message":"untrusted"}}`
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				data, _ := io.ReadAll(r.Body)
+				if string(data) != "request" {
+					t.Error("body lost")
+				}
+				w.Header().Set("Retry-After", tc.retryAfter)
+				w.Header().Set("X-Request-ID", "req_123")
+				w.WriteHeader(tc.status)
+				io.WriteString(w, payload)
+			}))
+			defer srv.Close()
+			var got *ProviderError
+			policy := HTTPPolicy{MaxRetries: 1, Observe: func(e *ProviderError) { got = e }}
+			req, _ := http.NewRequestWithContext(t.Context(), "POST", srv.URL, strings.NewReader("request"))
+			resp, err := policy.RoundTrip(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			data, err := io.ReadAll(resp.Body)
+			if err != nil || string(data) != payload || got == nil || got.Code != tc.code || got.Type != "provider_error" || got.Parameter != "model" || got.RequestID != "req_123" || got.Message != "untrusted" || strings.Contains(got.Error(), "untrusted") || got.HTTPStatus != tc.status || int(calls.Load()) != tc.wantCalls || got.Retries != tc.wantCalls-1 {
+				t.Fatalf("unexpected result %+v, calls %d", got, calls.Load())
+			}
+		})
+	}
+}
+
+func TestCancelBackoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(503)
+		time.AfterFunc(50*time.Millisecond, cancel)
+	}))
+	defer srv.Close()
+	req, _ := http.NewRequestWithContext(ctx, "POST", srv.URL, strings.NewReader("test"))
+	_, err := (HTTPPolicy{MaxRetries: 2}).RoundTrip(req)
+	if err == nil || calls.Load() != 1 {
+		t.Fatal("retried after cancellation")
+	}
+}

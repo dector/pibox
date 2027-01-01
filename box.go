@@ -22,11 +22,12 @@ import (
 )
 
 type config struct {
-	path      *string
-	provider  *provider.Config
-	functions map[string]host.Function
-	handlers  map[string]host.Function
-	tools     []Tool
+	path       *string
+	provider   *provider.Config
+	httpPolicy *provider.HTTPPolicy
+	functions  map[string]host.Function
+	handlers   map[string]host.Function
+	tools      []Tool
 }
 
 // Option configures Open.
@@ -49,6 +50,18 @@ func WithMemoryStorage() Option { return func(c *config) error { c.path = nil; r
 
 // WithSQLite persists the session in path. Only one Box may own it at a time.
 func WithSQLite(path string) Option { return func(c *config) error { c.path = &path; return nil } }
+
+// WithProviderHTTP observes model HTTP errors and optionally retries transient
+// rejections. It never grants access to additional destinations.
+func WithProviderHTTP(policy provider.HTTPPolicy) Option {
+	return func(c *config) error {
+		if policy.MaxRetries < 0 || policy.MaxRetries > 3 {
+			return errors.New("expected 0 to 3 provider retries")
+		}
+		c.httpPolicy = &policy
+		return nil
+	}
+}
 
 // WithProvider sets the session's default model.
 func WithProvider(p provider.Provider) Option {
@@ -114,6 +127,9 @@ func Open(ctx context.Context, options ...Option) (*Box, error) {
 			path = "/responses"
 		}
 		opts.Web.Client = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		if cfg.httpPolicy != nil {
+			opts.Web.Client.Transport = *cfg.httpPolicy
+		}
 		opts.Web.Allow = func(r *http.Request) error {
 			if r.Method != http.MethodPost || r.URL.String() != p.BaseURL+path || r.Host != r.URL.Host {
 				return errors.New("only the configured model endpoint is available")
