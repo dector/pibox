@@ -26,7 +26,7 @@ runtime; `RunFile` still needs the entry script on disk.
 
 | Component | Responsibility |
 | --- | --- |
-| [Go `Box`](../box.go) | Owns one runtime and session. Connects storage, provider HTTP and Go handlers. |
+| [Go `Box`](../internal/pibox/box.go) | Owns one runtime and session. Connects storage, provider HTTP and Go handlers. |
 | [moejs engine](../internal/engine/engine.go) | Loads the embedded bundle once. Serializes public calls on one event loop and evaluates a fresh entry module per run. |
 | [JS guest](../js/main.js) | Opens the Pi Durable harness. Looks up or creates a named conversation in one transaction. Routes Go and script calls to that harness. |
 | [SQLite bridge](../internal/storage/store.go) | Keeps one connection pinned so a Durable transaction can span multiple SQL calls. Without SQLite, the session lives in memory. |
@@ -124,7 +124,7 @@ of type `func(context.Context, I) (O, error)` with JSON-compatible values.
 
 Registering a function does not expose it to the model. For a complete tool
 schema, handler and simulated streaming exchange, see `TestToolRoundTrip` in
-[provider_test.go](../provider_test.go). Check the [lifetime and trust rules](limits.md)
+[provider_test.go](../internal/integration/provider_test.go). Check the [lifetime and trust rules](limits.md)
 before giving handlers access to external systems.
 
 ### Stateless Responses gateways

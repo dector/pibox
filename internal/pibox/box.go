@@ -1,5 +1,4 @@
-// Package pibox embeds Pi Durable and runs trusted JavaScript in Go.
-// A Box shares a single JS realm and durable session. It is not a security sandbox.
+// Package pibox implements the public pibox runtime.
 package pibox
 
 import (

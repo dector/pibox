@@ -12,6 +12,10 @@ handlers. Do not execute untrusted or model-generated code in this version.
 
 [Integration guide](docs/README.md) · [Operational limits](docs/limits.md) · [Proposed roadmap](docs/roadmap.md)
 
+The root Go API (`github.com/dector/pibox`) is declared in [main.go](main.go),
+including aliases that expose the underlying types' exported fields and methods.
+[`provider`](provider/) and [`tools`](tools/) are separate public packages.
+
 ## Try it offline
 
 From the repository root with Go 1.27.1 or later:
@@ -220,7 +224,7 @@ JS selection and security considerations.
   schema}, fn)` registers a model tool. `schema` is an object JSON Schema
   (`map[string]any`). Enable it when creating an agent via `tools: ["lookup"]`
   or `pibox.AgentConfig{Tools: []string{"lookup"}}`. Tools can outlive admission
-  and use the box lifetime. See [the HTTP round-trip test](provider_test.go).
+  and use the box lifetime. See [the HTTP round-trip test](internal/integration/provider_test.go).
 
 Both accept `func(context.Context, I) (O, error)` with JSON-compatible types.
 Handlers may run concurrently. Honor cancellation and don't synchronously call

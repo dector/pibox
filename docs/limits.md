@@ -44,7 +44,7 @@ have stopped. Handlers must honor cancellation.
 - Use **one live owner per SQLite database**. Close it before reopening with the
   same provider and tool registrations. Conversations persist; JS globals,
   execution stacks and Go handles do not. Memory storage is lost on close.
-  A clean reopen is covered by `TestSQLiteReopen` in [box_test.go](../box_test.go);
+  A clean reopen is covered by `TestSQLiteReopen` in [box_test.go](../internal/integration/box_test.go);
   don't infer exactly-once execution across crashes.
 
 ## Script and provider compatibility
