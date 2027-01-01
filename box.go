@@ -1,0 +1,168 @@
+// Package pibox embeds Pi Durable and runs trusted JavaScript in Go.
+// A Box shares a single JS realm and durable session. It is not a security sandbox.
+package pibox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/MoeForge/moejs"
+	"github.com/MoeForge/moejs/eventloop"
+	"github.com/dector/pibox/internal/engine"
+	"github.com/dector/pibox/internal/guest"
+	"github.com/dector/pibox/internal/host"
+	"github.com/dector/pibox/internal/storage"
+	"github.com/dector/pibox/provider"
+)
+
+type config struct {
+	path      *string
+	provider  *provider.Config
+	functions map[string]host.Function
+}
+
+// Option configures Open.
+type Option func(*config) error
+
+// WithMemoryStorage selects the default transient session.
+func WithMemoryStorage() Option { return func(c *config) error { c.path = nil; return nil } }
+
+// WithSQLite persists the session in path. Only one Box may own it at a time.
+func WithSQLite(path string) Option { return func(c *config) error { c.path = &path; return nil } }
+
+// WithProvider sets the session's default model.
+func WithProvider(p provider.Config) Option {
+	return func(c *config) error {
+		if p.Kind != "fake" {
+			return fmt.Errorf("unsupported provider %q", p.Kind)
+		}
+		c.provider = &p
+		return nil
+	}
+}
+
+// WithFunction exposes fn as await pi.host[name](input). Functions may run
+// concurrently. They must not synchronously re-enter the same Box.
+func WithFunction[I, O any](name string, fn func(context.Context, I) (O, error)) Option {
+	return func(c *config) error {
+		if name == "" || name == "then" || fn == nil {
+			return errors.New("invalid host function")
+		}
+		if _, ok := c.functions[name]; ok {
+			return fmt.Errorf("duplicate function %q", name)
+		}
+		c.functions[name] = host.New(fn)
+		return nil
+	}
+}
+
+// Box serializes operations on one shared, trusted runtime.
+type Box struct {
+	engine    *engine.Engine
+	store     *storage.Store
+	closing   atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// Open starts a Box. ctx controls the runtime lifetime. Always call Close.
+func Open(ctx context.Context, options ...Option) (*Box, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cfg := config{functions: make(map[string]host.Function)}
+	for _, o := range options {
+		if err := o(&cfg); err != nil {
+			return nil, err
+		}
+	}
+	src, err := guest.Source()
+	if err != nil {
+		return nil, err
+	}
+	b := &Box{}
+	var current context.Context // accessed only on the event loop
+	opts := engine.Options{Modules: guest.Modules,
+		OnRequest: func(ctx context.Context) { current = ctx },
+		Setup: func(loop *eventloop.Loop) map[string]any {
+			return map[string]any{"hostCall": host.Bind(loop, func() context.Context { return current }, cfg.functions)}
+		}}
+	if cfg.path != nil {
+		b.store, err = storage.Open(ctx, *cfg.path)
+		if err != nil {
+			return nil, err
+		}
+		opts.Globals = map[string]any{"hostSQL": moejs.NativeFunc(b.store.SQL)}
+	}
+	b.engine, err = engine.Open(ctx, src, opts)
+	if err == nil {
+		err = b.engine.Call(ctx, map[string]any{"method": "open", "provider": cfg.provider, "sqlite": b.store != nil}, nil)
+	}
+	if err != nil {
+		if b.engine != nil {
+			b.engine.Close()
+		}
+		if b.store != nil {
+			b.store.Close()
+		}
+		return nil, fmt.Errorf("open pibox: %w", err)
+	}
+	return b, nil
+}
+
+// Close asks the harness to shut down, then releases the engine and storage.
+// If a script blocks shutdown for five seconds, Close interrupts the engine.
+func (b *Box) Close() error {
+	b.closeOnce.Do(func() {
+		b.closing.Store(true)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		b.closeErr = b.engine.Call(ctx, map[string]string{"method": "close"}, nil)
+		b.engine.Close()
+		if b.store != nil {
+			b.closeErr = errors.Join(b.closeErr, b.store.Close())
+		}
+	})
+	return b.closeErr
+}
+
+type runConfig struct{ input any }
+
+// RunOption configures an individual script execution.
+type RunOption func(*runConfig)
+
+// WithInput passes a JSON-compatible value to the script's default export.
+func WithInput(input any) RunOption { return func(c *runConfig) { c.input = input } }
+
+// Run evaluates a fresh ES module and awaits its default export (pi, input).
+// Canceling an active execution stops the entire Box; close it and open a new one.
+func (b *Box) Run(ctx context.Context, source string, options ...RunOption) (any, error) {
+	return b.run(ctx, "script.js", source, options)
+}
+
+// RunFile reads a JS or .ts entry point. Only embedded modules can be imported.
+func (b *Box) RunFile(ctx context.Context, path string, options ...RunOption) (any, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return b.run(ctx, path, string(data), options)
+}
+
+func (b *Box) run(ctx context.Context, name, source string, options []RunOption) (any, error) {
+	if b.closing.Load() {
+		return nil, errors.New("pibox closed")
+	}
+	var cfg runConfig
+	for _, o := range options {
+		o(&cfg)
+	}
+	var value any
+	err := b.engine.Run(ctx, name, source, cfg.input, &value)
+	return value, err
+}

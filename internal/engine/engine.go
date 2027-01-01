@@ -14,21 +14,23 @@ import (
 )
 
 type Options struct {
-	Globals map[string]any
-	Web     webapi.Options
-	Modules map[string]string
-	Setup   func(*eventloop.Loop) map[string]any
+	Globals   map[string]any
+	Web       webapi.Options
+	Modules   map[string]string
+	Setup     func(*eventloop.Loop) map[string]any
+	OnRequest func(context.Context)
 }
 
 type Engine struct {
-	loop    *eventloop.Loop
-	ctx     context.Context
-	stop    context.CancelCauseFunc
-	done    chan struct{}
-	busy    chan struct{}
-	call    moejs.Value
-	runSpec string
-	modules map[string]*moejs.Module // owned by the loop after startup
+	onRequest func(context.Context)
+	loop      *eventloop.Loop
+	ctx       context.Context
+	stop      context.CancelCauseFunc
+	done      chan struct{}
+	busy      chan struct{}
+	call      moejs.Value
+	runSpec   string
+	modules   map[string]*moejs.Module // owned by the loop after startup
 }
 
 var errClosed = errors.New("engine closed")
@@ -73,7 +75,7 @@ func Open(ctx context.Context, bundle string, opts Options) (*Engine, error) {
 	}
 	lifetime, stop := context.WithCancelCause(ctx)
 	e := &Engine{
-		loop: loop, ctx: lifetime, stop: stop, done: make(chan struct{}),
+		onRequest: opts.OnRequest, loop: loop, ctx: lifetime, stop: stop, done: make(chan struct{}),
 		busy: make(chan struct{}, 1), modules: modules, runSpec: "pibox:run",
 	}
 	// Reuse one resolver slot without shadowing a builtin. moejs keys its
@@ -175,9 +177,14 @@ func (e *Engine) invoke(ctx context.Context, req, out any, m *moejs.Module) erro
 	if e.ctx.Err() != nil {
 		return context.Cause(e.ctx)
 	}
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
 	result := make(chan string, 1)
 	returned := make(chan error, 1)
 	e.loop.RunOnLoop(func(rt *moejs.Runtime) {
+		if e.onRequest != nil {
+			e.onRequest(request)
+		}
 		e.modules[e.runSpec] = m
 		var completed bool
 		complete := rt.Function("complete", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
